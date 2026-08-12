@@ -1,0 +1,14 @@
+test_12_skus (test_business_rules.TestSOPBusinessRules.test_12_skus) ... ok
+test_1700_shortfall (test_business_rules.TestSOPBusinessRules.test_1700_shortfall) ... ok
+test_bioactive_trend_uses_m2 (test_business_rules.TestSOPBusinessRules.test_bioactive_trend_uses_m2) ... ok
+test_energy_reorder (test_business_rules.TestSOPBusinessRules.test_energy_reorder) ... ok
+test_four_actionable_reorders (test_business_rules.TestSOPBusinessRules.test_four_actionable_reorders) ... ok
+test_mgo514_500_is_explicit_manual_watch (test_business_rules.TestSOPBusinessRules.test_mgo514_500_is_explicit_manual_watch) ... ok
+test_pooled_m4 (test_business_rules.TestSOPBusinessRules.test_pooled_m4) ... ok
+test_propolis_phaseout (test_business_rules.TestSOPBusinessRules.test_propolis_phaseout) ... ok
+test_revenue_opportunity (test_business_rules.TestSOPBusinessRules.test_revenue_opportunity) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.000s
+
+OK
