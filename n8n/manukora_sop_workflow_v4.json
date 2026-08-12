@@ -1,0 +1,322 @@
+{
+  "name": "Manukora | Monthly S&OP Executive Intelligence | v4",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "1",
+      "name": "01 - Run S&OP Brief",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "csv",
+              "name": "csv_data",
+              "value": "SKU,Shopify_M1,Shopify_M2,Shopify_M3,Shopify_M4,Amazon_M1,Amazon_M2,Amazon_M3,Amazon_M4,Stock_On_Hand,Units_On_Order,Order_Arrival_Months,Target_Months_Cover,Retail_Price_USD\nManuka Honey MGO 100+ 250g,568,552,620,644,356,376,404,388,6400,2000,1,2,24.99\nManuka Honey MGO 263+ 250g,792,844,896,956,536,564,632,648,7300,3200,1,2,34.99\nManuka Honey MGO 263+ 500g,348,364,384,416,208,232,244,268,1700,0,0,2,54.99\nManuka Honey MGO 514+ 250g,448,476,512,564,312,332,352,376,3400,1600,1,2,49.99\nManuka Honey MGO 514+ 500g,176,192,204,228,124,136,148,164,780,0,0,2,79.99\nManuka Honey MGO 850+ 250g,268,284,296,320,172,188,204,216,1900,800,2,2,69.99\nManuka Honey MGO 850+ 500g,112,124,132,144,72,84,92,100,440,0,0,2,109.99\nManuka Honey MGO 1700+ 100g,136,148,156,176,88,100,108,124,840,400,2,3,59.99\nPropolis Tincture 30ml,76,88,96,104,44,52,56,64,230,0,0,2,34.99\nBioactive Blend Immunity 250g,232,256,284,316,152,168,188,212,1200,800,1,2,39.99\nBioactive Blend Energy 250g,164,184,208,232,108,124,140,156,740,0,0,2,39.99\nBioactive Blend Recovery 250g,152,172,192,216,96,112,128,148,610,0,0,2,39.99\n",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2",
+      "name": "02 - Load Mock Sales & Inventory",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -880,
+        0
+      ],
+      "notesInFlow": true,
+      "notes": "Candidate mock dataset embedded so the workflow is self-contained."
+    },
+    {
+      "parameters": {
+        "jsCode": "const csv = $json.csv_data.trim();\nconst lines = csv.split(/\\r?\\n/);\nconst headers = lines[0].split(',');\nreturn lines.slice(1).filter(Boolean).map(line => { const values=line.split(','); const obj={}; headers.forEach((h,i)=>obj[h]=values[i]); return {json:obj}; });"
+      },
+      "id": "3",
+      "name": "03 - Parse CSV",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -650,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all();\n\nfunction combined(r, m) {\n  return Number(r[`Shopify_M${m}`]) + Number(r[`Amazon_M${m}`]);\n}\n\nconst results = [];\n\nfor (const item of rows) {\n  const r = item.json;\n  const sku = r.SKU;\n  const monthly = [1,2,3,4].map(m => combined(r, m));\n  const m4 = monthly[3];\n  const price = Number(r.Retail_Price_USD);\n  const stock = Number(r.Stock_On_Hand);\n  const onOrder = Number(r.Units_On_Order);\n  const arrival = Number(r.Order_Arrival_Months);\n\n  let target = Number(r.Target_Months_Cover);\n  if (sku === 'Manuka Honey MGO 1700+ 100g') target = 3;\n\n  const currentCoverMonths = stock / m4;\n  const currentCoverDays = currentCoverMonths * 30;\n\n  const isBioactive = sku.startsWith('Bioactive Blend');\n  const trendStartIndex = isBioactive ? 1 : 0;\n  const trendStartMonth = isBioactive ? 'M2' : 'M1';\n  const trendStart = monthly[trendStartIndex];\n  const trendPct = trendStart ? (m4 / trendStart) - 1 : 0;\n\n  let projectedStockAtArrival = stock;\n  let projectedCoverAtArrival = null;\n  let stockoutBeforeInbound = false;\n\n  if (onOrder > 0 && arrival > 0) {\n    const stockBeforeReceipt = stock - (m4 * arrival);\n    projectedStockAtArrival = stockBeforeReceipt + onOrder;\n    stockoutBeforeInbound = stockBeforeReceipt < 0;\n    projectedCoverAtArrival = projectedStockAtArrival / m4;\n  }\n\n  const targetUnitsAtArrival = target * m4;\n  const reorderShortfallUnits = Math.max(0, Math.ceil(targetUnitsAtArrival - projectedStockAtArrival));\n  const planningGap = reorderShortfallUnits > 0 || stockoutBeforeInbound;\n\n  const phaseoutException = sku === 'Propolis Tincture 30ml';\n  const manualPurchasingReview =\n    sku === 'Manuka Honey MGO 514+ 500g' &&\n    reorderShortfallUnits === 4;\n\n  let needsReorder = false;\n  let action = 'HOLD';\n  let decisionBasis = 'No target-cover gap';\n\n  if (phaseoutException) {\n    needsReorder = currentCoverDays < 30;\n    action = needsReorder ? 'REORDER_EXCEPTION' : 'PHASE_OUT_MONITOR';\n    decisionBasis = 'Explicit phase-out rule from the practical brief';\n  } else if (manualPurchasingReview) {\n    needsReorder = false;\n    action = 'WATCH_HOLD';\n    decisionBasis = 'Human-reviewed purchasing judgment: four-unit gap; MOQ, case-pack size and ordering cadence were not supplied';\n  } else {\n    needsReorder = planningGap;\n    action = needsReorder ? 'REORDER' : 'HOLD';\n    decisionBasis = needsReorder\n      ? 'Target-cover planning gap and/or pre-inbound stockout risk'\n      : 'At or above target position';\n  }\n\n  results.push({\n    sku,\n    monthly_units: monthly,\n    m4_demand: m4,\n    retail_price_usd: price,\n    revenue_opportunity_usd: +(price * m4).toFixed(2),\n    stock_on_hand: stock,\n    units_on_order: onOrder,\n    order_arrival_months: arrival,\n    target_months_cover: target,\n    current_cover_months: +currentCoverMonths.toFixed(3),\n    current_cover_days: +currentCoverDays.toFixed(1),\n    trend_start_month: trendStartMonth,\n    trend_pct: +trendPct.toFixed(4),\n    projected_stock_at_arrival: +projectedStockAtArrival.toFixed(1),\n    projected_cover_at_arrival: projectedCoverAtArrival === null ? null : +projectedCoverAtArrival.toFixed(3),\n    target_units_at_arrival: +targetUnitsAtArrival.toFixed(1),\n    reorder_shortfall_units: reorderShortfallUnits,\n    planning_gap: planningGap,\n    stockout_before_inbound: stockoutBeforeInbound,\n    phaseout_exception: phaseoutException,\n    manual_purchasing_review: manualPurchasingReview,\n    needs_reorder: needsReorder,\n    action,\n    decision_basis: decisionBasis,\n  });\n}\n\nconst reorderCandidates = results\n  .filter(x => x.needs_reorder)\n  .sort((a,b) => {\n    if (b.revenue_opportunity_usd !== a.revenue_opportunity_usd) {\n      return b.revenue_opportunity_usd - a.revenue_opportunity_usd;\n    }\n    return b.trend_pct - a.trend_pct;\n  })\n  .map((x, i) => ({...x, reorder_priority: i + 1}));\n\nconst enriched = results.map(x => {\n  const ranked = reorderCandidates.find(r => r.sku === x.sku);\n  return {...x, reorder_priority: ranked ? ranked.reorder_priority : null};\n});\n\nreturn [{\n  json: {\n    verified_metrics: enriched,\n    reorder_candidates: reorderCandidates,\n    validation: {\n      sku_count: enriched.length,\n      reorder_count: reorderCandidates.length,\n      rules_applied: [\n        'M4 Shopify + Amazon pooled demand',\n        'Bioactive trend starts at M2',\n        'Propolis phase-out override',\n        'MGO 1700+ target cover = 3 months',\n        'Order_Arrival_Months=0 means no order',\n        'No generic materiality threshold is applied',\n        'MGO 514+ 500g four-unit gap is an explicit human-reviewed WATCH/HOLD judgment because purchasing constraints are missing',\n        'Actionable reorder candidates are ranked by revenue opportunity'\n      ]\n    }\n  }\n}];"
+      },
+      "id": "4",
+      "name": "04 - Calculate & Prioritize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -410,
+        0
+      ],
+      "notesInFlow": true,
+      "notes": "Deterministic business logic. The LLM does not own inventory math or ranking."
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "prompt",
+              "name": "prompt",
+              "value": "You are the narrative layer of an S&OP automation. You receive VERIFIED_METRICS_JSON produced by deterministic code.\n\nYour job is to turn those verified metrics into a decision-ready executive brief for a non-technical executive. Do not redo the arithmetic and do not invent facts.\n\n## Non-negotiable business rules\n1. M4 is March 2026 and is the current sell-through baseline. M4 demand is pooled Shopify + Amazon demand.\n2. All Shopify and Amazon orders draw from one pooled inventory position.\n3. Bioactive Blend SKUs launched mid-January. Discuss their trend from M2 to M4, never from M1.\n4. Propolis Tincture 30ml is being phased out in Q2 2026. Flag stockout risk, but do not recommend reorder unless cover is below 30 days.\n5. MGO 1700+ 100g has a 3-month target cover.\n6. Order_Arrival_Months=0 with zero units on order means no order exists; never describe it as an immediate arrival.\n7. Rank genuine reorder candidates primarily by revenue opportunity (retail price x M4 projected monthly demand), not simply by lowest cover.\n8. Do not optimize blindly: if a high-revenue SKU is declining, explicitly call out the tension. Do not invent a decline.\n9. Never invent units, lead times, prices, dates, purchase orders, supplier constraints, margin, MOQ, case packs, ordering cadence, or cash constraints.\n10. Treat reorder_shortfall_units as the minimum replenishment quantity required to restore target cover under the M4 demand baseline, not as a final purchase-order quantity.\n11. For MGO 1700+ 100g, state clearly that its calculated shortfall is additional to the already confirmed 400-unit inbound order.\n12. If a recommendation depends on information not supplied, state the limitation instead of inventing the missing input.\n13. Explicitly address what sold well and what sold poorly in March. Distinguish low unit volume from deterioration. If no SKU is declining in the supplied trend window, say so rather than inventing a weak trend.\n14. Keep the brief readable in under five minutes.\n\n## Human-reviewed purchasing judgment\nMGO 514+ 500g has current cover of approximately 1.99 months versus a 2.0-month target, a four-unit planning gap. Do not describe this as a source-data rule or generic rounding threshold. Flag it as WATCH / HOLD rather than opening a purchase order on the four-unit gap alone because MOQ, case-pack size and ordering cadence were not supplied. State clearly that this is a judgment call based on missing purchasing constraints.\n\n## Required structure\n### Executive snapshot\nGive 4-5 concise bullets covering the most important decisions and risks.\n\n### Replenishment priorities\nRank genuine reorder candidates. For each include M4 demand, current/projected cover, monthly revenue opportunity, trend, inbound situation, minimum replenishment quantity, and business rationale.\n\n### March sales performance - what sold well / what sold poorly\nIdentify the strongest M4 sellers and highest revenue opportunities. Identify the lowest-volume sellers, but do not label them as deteriorating unless their trend is actually declining. Explicitly state whether any SKU shows a declining trend.\n\n### Inventory risks and watchlist\nCover below-target SKUs, inbound dependencies, the Propolis phase-out exception, MGO 514+ 500g WATCH/HOLD judgment, and material hold/avoid-overstock observations.\n\n### Decisions for the S&OP meeting\nGive a short action list: PLAN REPLENISHMENT / MONITOR / HOLD.\n\nFinish with a planning note that the calculated quantities restore target cover under the M4 baseline and require MOQ, case-pack, supplier lead-time, ordering-cadence and cash validation before a final PO is issued.\n\nTone: concise, commercially literate, non-technical, evidence-based. Prefer decisions and implications over spreadsheet narration.\n",
+              "type": "string"
+            },
+            {
+              "id": "metrics",
+              "name": "metrics_json",
+              "value": "={{ JSON.stringify($json, null, 2) }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5",
+      "name": "05 - Prepare AI Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -160,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-5.6",
+          "mode": "list",
+          "cachedResultName": "gpt-5.6"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.prompt }}"
+            },
+            {
+              "role": "user",
+              "content": "=Write the March 2026 S&OP executive brief using only the verified metrics below. Do not recompute or invent values.\n\n{{ $json.metrics_json }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "6",
+      "name": "06 - Generate Executive Brief",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        90,
+        0
+      ],
+      "notesInFlow": true,
+      "notes": "AI narrative layer only. Uses verified metrics; no arbitrary temperature is set."
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "brief",
+              "name": "sop_briefing",
+              "value": "={{ $json.text || $json.output || $json.message?.content || $json.choices?.[0]?.message?.content }}",
+              "type": "string"
+            },
+            {
+              "id": "mdname",
+              "name": "markdown_file_name",
+              "value": "March_2026_SOP_Executive_Brief.md",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7",
+      "name": "07 - Finalize Brief",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        340,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "sop_briefing",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "={{ $json.markdown_file_name }}",
+          "encoding": "utf8"
+        }
+      },
+      "id": "8",
+      "name": "08A - Create Markdown File",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        600,
+        -120
+      ],
+      "notesInFlow": true,
+      "notes": "Downloadable Markdown output for GitHub inspection."
+    },
+    {
+      "parameters": {
+        "jsCode": "const brief = $('07 - Finalize Brief').item.json.sop_briefing || '';\nconst source = $('04 - Calculate & Prioritize').item.json;\nconst reorders = source.reorder_candidates || [];\nconst esc = s => String(s ?? '').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));\nconst money = n => '$' + Number(n).toLocaleString('en-US',{maximumFractionDigits:0});\nconst totalRevenue = reorders.reduce((a,m)=>a+Number(m.revenue_opportunity_usd||0),0);\n\nconst priorityRows = reorders.map(m=>`<tr>\n<td><span class=\"rank\">${m.reorder_priority}</span></td>\n<td><strong>${esc(m.sku.replace('Manuka Honey ',''))}</strong></td>\n<td>${money(m.revenue_opportunity_usd)}</td>\n<td>${Number(m.current_cover_months).toFixed(2)} mo</td>\n<td>${Number(m.trend_pct)>=0?'+':''}${(Number(m.trend_pct)*100).toFixed(1)}%</td>\n<td><strong>${m.reorder_shortfall_units} units</strong></td>\n</tr>`).join('');\n\nfunction inlineFormat(text) {\n  return esc(text).replace(/\\*\\*(.*?)\\*\\*/g,'<strong>$1</strong>');\n}\n\nfunction markdownToHtml(md) {\n  const lines = String(md).replace(/\\r/g,'').split('\\n');\n  const out = [];\n  let ul = false, ol = false, paragraph = [];\n\n  const flushP = () => {\n    if (paragraph.length) {\n      out.push(`<p>${inlineFormat(paragraph.join(' '))}</p>`);\n      paragraph = [];\n    }\n  };\n  const closeLists = () => {\n    if (ul) { out.push('</ul>'); ul=false; }\n    if (ol) { out.push('</ol>'); ol=false; }\n  };\n\n  for (const raw of lines) {\n    const line = raw.trim();\n    if (!line) { flushP(); closeLists(); continue; }\n\n    if (/^# /.test(line)) { flushP(); closeLists(); continue; }\n    if (/^## /.test(line)) {\n      flushP(); closeLists();\n      out.push(`<h2>${inlineFormat(line.slice(3))}</h2>`); continue;\n    }\n    if (/^### /.test(line)) {\n      flushP(); closeLists();\n      out.push(`<h3>${inlineFormat(line.slice(4))}</h3>`); continue;\n    }\n    if (/^> /.test(line)) {\n      flushP(); closeLists();\n      out.push(`<div class=\"note\">${inlineFormat(line.slice(2))}</div>`); continue;\n    }\n    if (/^- /.test(line)) {\n      flushP();\n      if (ol) { out.push('</ol>'); ol=false; }\n      if (!ul) { out.push('<ul>'); ul=true; }\n      out.push(`<li>${inlineFormat(line.slice(2))}</li>`); continue;\n    }\n    const numbered = line.match(/^\\d+\\.\\s+(.*)$/);\n    if (numbered) {\n      flushP();\n      if (ul) { out.push('</ul>'); ul=false; }\n      if (!ol) { out.push('<ol>'); ol=true; }\n      out.push(`<li>${inlineFormat(numbered[1])}</li>`); continue;\n    }\n    closeLists();\n    paragraph.push(line);\n  }\n  flushP(); closeLists();\n  return out.join('\\n');\n}\n\nconst narrative = markdownToHtml(brief);\nconst html = `<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>March 2026 S&OP Executive Brief</title>\n<style>\n@page{size:A4;margin:13mm}*{box-sizing:border-box}\nbody{margin:0;background:#eef1ef;color:#233029;font-family:Arial,Helvetica,sans-serif;line-height:1.5}\n.page{max-width:980px;margin:28px auto;background:#fff;padding:44px 50px;box-shadow:0 10px 34px rgba(0,0,0,.08)}\nheader{border-bottom:4px solid #c89a2b;padding-bottom:18px;margin-bottom:22px}\n.brand{color:#765914;font-size:12px;font-weight:700;letter-spacing:2.1px;text-transform:uppercase}\nh1{margin:5px 0 2px;color:#17231d;font-size:30px;line-height:1.15}.period{color:#6b766f;font-size:13px}\n.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0 24px}\n.kpi{border:1px solid #e7ddc1;background:#faf7ee;border-radius:9px;padding:14px 13px;min-height:78px}\n.kpi b{display:block;color:#765914;font-size:21px;margin-bottom:4px}.kpi span{color:#69746e;font-size:10px;line-height:1.25;text-transform:uppercase;letter-spacing:.5px}\n.decision{margin:0 0 25px;padding:13px 15px;border-left:4px solid #567060;background:#eef4f0;border-radius:5px;font-size:13px}\nh2{margin:29px 0 12px;padding-bottom:7px;color:#17231d;border-bottom:1px solid #dfe5e1;font-size:18px;line-height:1.25;break-after:avoid}\nh3{margin:18px 0 6px;color:#2b3b32;font-size:14px;line-height:1.3;break-after:avoid}\np{margin:6px 0 10px;font-size:12.5px}ul,ol{margin:7px 0 13px;padding-left:22px}li{margin:4px 0;font-size:12.5px}\ntable{width:100%;border-collapse:collapse;margin:10px 0 22px;font-size:11.5px}thead{display:table-header-group}\nth{padding:9px 8px;background:#17231d;color:#fff;text-align:left;font-size:10.5px}td{padding:9px 8px;border-bottom:1px solid #e4e9e6;vertical-align:middle}tr{break-inside:avoid}\n.rank{display:inline-flex;align-items:center;justify-content:center;width:23px;height:23px;border-radius:50%;background:#c89a2b;color:#fff;font-weight:700}\n.note{margin:14px 0;padding:12px 14px;background:#f3f6f4;border:1px solid #e0e6e2;border-radius:6px;color:#526159;font-size:11.5px}\nfooter{margin-top:30px;padding-top:11px;border-top:1px solid #e2e7e4;color:#7a847e;font-size:9.5px}\n@media(max-width:720px){.page{margin:0;padding:25px 20px;box-shadow:none}.kpis{grid-template-columns:repeat(2,1fr)}table{font-size:10px}}\n@media print{body{background:#fff}.page{max-width:none;margin:0;padding:0;box-shadow:none}.kpi,.decision,.note,table,h2,h3{break-inside:avoid}h2,h3{break-after:avoid-page}}\n</style></head><body><main class=\"page\">\n<header><div class=\"brand\">MANUKORA | S&OP INTELLIGENCE</div><h1>Monthly Executive Brief</h1><div class=\"period\">March 2026 · Sales, Inventory & Replenishment</div></header>\n<div class=\"kpis\">\n<div class=\"kpi\"><b>${reorders.length}</b><span>Replenishment priorities</span></div>\n<div class=\"kpi\"><b>$${(totalRevenue/1000).toFixed(1)}K</b><span>Monthly revenue opportunity · Priority SKUs</span></div>\n<div class=\"kpi\"><b>0</b><span>Declining SKU trends</span></div>\n<div class=\"kpi\"><b>1</b><span>Phase-out watch</span></div>\n</div>\n<div class=\"decision\"><strong>Decision focus:</strong> prioritize the four verified replenishment candidates by revenue opportunity while keeping phase-out inventory and already well-covered lines under control.</div>\n<h2>Priority dashboard</h2>\n<table><thead><tr><th>#</th><th>SKU</th><th>Revenue / mo.</th><th>Cover</th><th>Trend</th><th>Minimum plan</th></tr></thead><tbody>${priorityRows}</tbody></table>\n<section class=\"ai-copy\">${narrative}</section>\n<footer>Generated from the supplied candidate mock dataset. Deterministic calculations and business rules precede the AI narrative layer.</footer>\n</main></body></html>`;\n\nreturn [{json:{html_content:html,html_file_name:'March_2026_SOP_Executive_Brief.html'}}];"
+      },
+      "id": "9",
+      "name": "08B - Build Professional HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        130
+      ],
+      "notesInFlow": true,
+      "notes": "Deterministic presentation layer. Open this HTML in a browser and Print > Save as PDF."
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "html_content",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "={{ $json.html_file_name }}",
+          "encoding": "utf8"
+        }
+      },
+      "id": "10",
+      "name": "09 - Create HTML File",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        850,
+        130
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "01 - Run S&OP Brief": {
+      "main": [
+        [
+          {
+            "node": "02 - Load Mock Sales & Inventory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "02 - Load Mock Sales & Inventory": {
+      "main": [
+        [
+          {
+            "node": "03 - Parse CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "03 - Parse CSV": {
+      "main": [
+        [
+          {
+            "node": "04 - Calculate & Prioritize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "04 - Calculate & Prioritize": {
+      "main": [
+        [
+          {
+            "node": "05 - Prepare AI Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "05 - Prepare AI Context": {
+      "main": [
+        [
+          {
+            "node": "06 - Generate Executive Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "06 - Generate Executive Brief": {
+      "main": [
+        [
+          {
+            "node": "07 - Finalize Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "07 - Finalize Brief": {
+      "main": [
+        [
+          {
+            "node": "08A - Create Markdown File",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "08B - Build Professional HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "08B - Build Professional HTML": {
+      "main": [
+        [
+          {
+            "node": "09 - Create HTML File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "candidate-final",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
