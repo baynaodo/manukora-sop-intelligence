@@ -1,0 +1,33 @@
+{
+  "tests_exit_code": 0,
+  "part2_word_count": 710,
+  "required_files_missing": [],
+  "sku_count": 12,
+  "reorder_count": 4,
+  "reorders": [
+    {
+      "priority": 1,
+      "sku": "Manuka Honey MGO 850+ 500g",
+      "units": 48,
+      "revenue_opportunity_usd": 26837.56
+    },
+    {
+      "priority": 2,
+      "sku": "Manuka Honey MGO 1700+ 100g",
+      "units": 260,
+      "revenue_opportunity_usd": 17997.0
+    },
+    {
+      "priority": 3,
+      "sku": "Bioactive Blend Energy 250g",
+      "units": 36,
+      "revenue_opportunity_usd": 15516.12
+    },
+    {
+      "priority": 4,
+      "sku": "Bioactive Blend Recovery 250g",
+      "units": 118,
+      "revenue_opportunity_usd": 14556.36
+    }
+  ]
+}
